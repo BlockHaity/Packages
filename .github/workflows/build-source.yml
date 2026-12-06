@@ -21,6 +21,31 @@ on:
         required: false
         type: string
         default: ''
+      debug:
+        description: '构建到 /debug 调试源'
+        required: false
+        type: boolean
+        default: false
+      run_id:
+        description: 'debug 模式: 主仓库 debug workflow run id'
+        required: false
+        type: string
+        default: ''
+      debug_version:
+        description: 'debug 包版本'
+        required: false
+        type: string
+        default: ''
+      configuration:
+        description: 'debug 归档的构建配置'
+        required: false
+        type: string
+        default: 'Debug'
+      source_repository:
+        description: 'debug 产物来源仓库'
+        required: false
+        type: string
+        default: 'BlockHaity/AI-Shikikan'
     outputs:
       apps:
         description: '本次构建的应用 ID (all 表示全部)'
@@ -70,16 +95,63 @@ jobs:
         id: build
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MAIN_REPO_TOKEN: ${{ secrets.MAIN_REPO_TOKEN }}
           INPUT_APP: ${{ inputs.app }}
           INPUT_VERSION: ${{ inputs.version }}
+          INPUT_DEBUG: ${{ inputs.debug }}
+          INPUT_RUN_ID: ${{ inputs.run_id }}
+          INPUT_DEBUG_VERSION: ${{ inputs.debug_version }}
+          INPUT_CONFIGURATION: ${{ inputs.configuration }}
+          INPUT_SOURCE_REPOSITORY: ${{ inputs.source_repository }}
         run: |
           set -euo pipefail
-          if [ -z "$INPUT_APP" ]; then
-            ./scripts/build-all.sh "$INPUT_VERSION"
-            echo "apps=all" >> "$GITHUB_OUTPUT"
+          if [ "$INPUT_DEBUG" = "true" ]; then
+            [ -n "$INPUT_RUN_ID" ] || { echo "::error::debug 模式必须提供 run_id"; exit 1; }
+            [ -n "$MAIN_REPO_TOKEN" ] || { echo "::error::缺少 MAIN_REPO_TOKEN, 无法读取主仓库产物"; exit 1; }
+            DEBUG_VERSION="${INPUT_DEBUG_VERSION:-${INPUT_VERSION:-0.0.0}-debug.${GITHUB_RUN_NUMBER}}"
+
+            mkdir -p release
+            GH_TOKEN="$MAIN_REPO_TOKEN" gh run download "$INPUT_RUN_ID" \
+              --repo "$INPUT_SOURCE_REPOSITORY" \
+              --pattern 'linux-*-*-dotnet' \
+              --dir release
+            # gh 会把每个 artifact 解到子目录, 先把归档平铺出来, 再删掉空壳目录。
+            find release -mindepth 2 -type f -name '*.tar.gz' -exec mv -t release {} +
+            rm -rf release/*/
+
+            shopt -s nullglob
+            files=(release/AIShikikan-*-linux-x64-*-dotnet.tar.gz release/AIShikikan-*-linux-arm64-*-dotnet.tar.gz)
+            [ "${#files[@]}" -gt 0 ] || { echo "::error::debug 产物为空"; exit 1; }
+            for f in "${files[@]}"; do
+              target="${f/-${INPUT_CONFIGURATION}-dotnet/-dotnet}"
+              [ "$target" = "$f" ] || mv "$f" "$target"
+            done
+            for rid in x64 arm64; do
+              compgen -G "release/*-linux-${rid}-dotnet.tar.gz" >/dev/null \
+                || { echo "::error::缺少 linux-${rid} 产物"; exit 1; }
+            done
+
+            RELEASE_DIR="$PWD/release" \
+            DIST="$PWD/dist" \
+            WORK_DIR="$RUNNER_TEMP/debug-work" \
+            FORMATS="deb rpm pacman" \
+              ./scripts/build-app.sh ai-shikikan "$DEBUG_VERSION"
+            echo "apps=ai-shikikan" >> "$GITHUB_OUTPUT"
+            echo "version=$DEBUG_VERSION" >> "$GITHUB_OUTPUT"
+            echo "artifact=debug-packages-${DEBUG_VERSION}" >> "$GITHUB_OUTPUT"
+            echo "debug=true" >> "$GITHUB_OUTPUT"
           else
-            ./scripts/build-app.sh "$INPUT_APP" "$INPUT_VERSION"
-            echo "apps=$INPUT_APP" >> "$GITHUB_OUTPUT"
+            if [ -z "$INPUT_APP" ]; then
+              ./scripts/build-all.sh "$INPUT_VERSION"
+              echo "apps=all" >> "$GITHUB_OUTPUT"
+              echo "artifact=packages-all" >> "$GITHUB_OUTPUT"
+            else
+              ./scripts/build-app.sh "$INPUT_APP" "$INPUT_VERSION"
+              echo "apps=$INPUT_APP" >> "$GITHUB_OUTPUT"
+              echo "artifact=packages-$INPUT_APP" >> "$GITHUB_OUTPUT"
+            fi
+            echo "version=${INPUT_VERSION:-latest}" >> "$GITHUB_OUTPUT"
+            echo "debug=false" >> "$GITHUB_OUTPUT"
           fi
           ls -lh dist
 
@@ -89,9 +161,23 @@ jobs:
           PUBLIC: public
           REPO_ORIGIN: BlockHaity
           REPO_DESCRIPTION: BlockHaity software packages
+          INPUT_DEBUG: ${{ inputs.debug }}
         run: |
           set -euo pipefail
-          ./scripts/build-repo.sh
+          if [ "$INPUT_DEBUG" = "true" ]; then
+            PUBLIC="$PWD/public/debug" \
+            PAGES_URL="${PAGES_URL%/}/debug" \
+            SITE_DOMAIN="" \
+            WRITE_CNAME=0 \
+            REPO_ID="blockhaity-debug" \
+            REPO_NAME="BlockHaity Debug Packages" \
+            REPO_ORIGIN="BlockHaity" \
+            REPO_DESCRIPTION="BlockHaity debug packages" \
+            DIST="$PWD/dist" \
+              ./scripts/build-repo.sh
+          else
+            ./scripts/build-repo.sh
+          fi
 
       - name: Deploy to gh-pages
         uses: peaceiris/actions-gh-pages@v4
@@ -102,29 +188,46 @@ jobs:
           cname: ${{ env.SITE_DOMAIN }}
           user_name: github-actions[bot]
           user_email: github-actions[bot]@users.noreply.github.com
-          commit_message: "chore(repo): publish ${{ steps.build.outputs.apps }}"
+          commit_message: "chore(repo): publish ${{ steps.build.outputs.artifact }}"
 
       - name: Upload packages artifact
         uses: actions/upload-artifact@v6
         with:
-          name: packages-${{ steps.build.outputs.apps }}
+          name: ${{ steps.build.outputs.artifact }}
           path: dist/*
           if-no-files-found: error
 
       - name: Write summary
+        env:
+          INPUT_DEBUG: ${{ inputs.debug }}
         run: |
           {
-            echo "## BlockHaity Packages"
-            echo ""
-            echo "- 应用: \`${{ steps.build.outputs.apps }}\`"
-            echo "- 页面: $PAGES_URL"
-            echo "- 部署分支: \`gh-pages\`"
-            echo ""
-            echo "### 一键安装"
-            echo ""
-            echo '```'
-            echo "curl -fsSL $PAGES_URL/install.sh | sudo bash -s -- <app-id>"
-            echo '```'
-            echo ""
-            echo "应用列表见 \`$PAGES_URL/apps.json\`。"
+            if [ "$INPUT_DEBUG" = "true" ]; then
+              echo "## Debug packages"
+              echo ""
+              echo "- 版本: \`${{ steps.build.outputs.version }}\`"
+              echo "- 调试源: ${PAGES_URL%/}/debug/"
+              echo "- Artifact: \`${{ steps.build.outputs.artifact }}\`"
+              echo "- 部署分支: \`gh-pages\`（仅更新 \`/debug\`）"
+              echo ""
+              echo "调试源不影响稳定源；安装同名包会覆盖稳定版，测试完请重装稳定版。"
+              echo ""
+              echo '```'
+              echo "curl -fsSL ${PAGES_URL%/}/debug/install.sh | sudo bash -s -- ai-shikikan"
+              echo '```'
+            else
+              echo "## BlockHaity Packages"
+              echo ""
+              echo "- 应用: \`${{ steps.build.outputs.apps }}\`"
+              echo "- 页面: $PAGES_URL"
+              echo "- 部署分支: \`gh-pages\`"
+              echo ""
+              echo "### 一键安装"
+              echo ""
+              echo '```'
+              echo "curl -fsSL $PAGES_URL/install.sh | sudo bash -s -- <app-id>"
+              echo '```'
+              echo ""
+              echo "应用列表见 \`$PAGES_URL/apps.json\`。"
+            fi
           } >> "$GITHUB_STEP_SUMMARY"

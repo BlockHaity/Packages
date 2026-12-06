@@ -5,7 +5,7 @@ name: Software Source
 
 on:
   repository_dispatch:
-    types: [release]
+    types: [release, debug]
   workflow_dispatch:
     inputs:
       app:
@@ -16,6 +16,26 @@ on:
         description: '版本号 (留空则由各应用解析最新 Release)'
         required: false
         default: ''
+      debug:
+        description: '构建到 /debug 调试源 (由主仓库 debug workflow 自动触发)'
+        type: boolean
+        default: false
+      run_id:
+        description: 'debug 模式: 主仓库 debug workflow run id'
+        required: false
+        default: ''
+      debug_version:
+        description: 'debug 包版本 (留空自动生成)'
+        required: false
+        default: ''
+      configuration:
+        description: 'debug 归档的构建配置'
+        required: false
+        default: 'Debug'
+      source_repository:
+        description: 'debug 产物来源仓库'
+        required: false
+        default: 'BlockHaity/AI-Shikikan'
 
 permissions:
   contents: write
@@ -31,3 +51,8 @@ jobs:
     with:
       app: ${{ github.event.client_payload.app || inputs.app || '' }}
       version: ${{ github.event.client_payload.version || inputs.version || '' }}
+      debug: ${{ github.event.client_payload.debug || inputs.debug || false }}
+      run_id: ${{ github.event.client_payload.run_id || inputs.run_id || '' }}
+      debug_version: ${{ github.event.client_payload.debug_version || inputs.debug_version || '' }}
+      configuration: ${{ github.event.client_payload.configuration || inputs.configuration || 'Debug' }}
+      source_repository: ${{ github.event.client_payload.repository || inputs.source_repository || 'BlockHaity/AI-Shikikan' }}

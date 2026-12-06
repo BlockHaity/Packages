@@ -12,6 +12,7 @@ set -euo pipefail
 #   PUBLIC       站点目录 (默认 <repo>/public), 可以是已有的 gh-pages 内容
 #   PAGES_URL    对外地址 (默认 https://packages.blockhaity.eu.org)
 #   SITE_DOMAIN  CNAME (默认 packages.blockhaity.eu.org)
+#   WRITE_CNAME  默认 1; 为 0 时不写 CNAME (debug 子源使用)
 #   REPO_ID      apt/dnf/pacman 仓库 ID (默认 blockhaity)
 #   REPO_NAME    仓库显示名 (默认 BlockHaity Packages)
 #   REPO_ORIGIN  apt Origin (默认 BlockHaity)
@@ -24,6 +25,7 @@ DIST="$(abspath "${DIST:-$ROOT/dist}")"
 PUBLIC="$(abspath "${PUBLIC:-$ROOT/public}")"
 PAGES_URL="${PAGES_URL:-https://packages.blockhaity.eu.org}"
 SITE_DOMAIN="${SITE_DOMAIN:-packages.blockhaity.eu.org}"
+WRITE_CNAME="${WRITE_CNAME:-1}"
 REPO_ID="${REPO_ID:-blockhaity}"
 REPO_NAME="${REPO_NAME:-BlockHaity Packages}"
 REPO_ORIGIN="${REPO_ORIGIN:-BlockHaity}"
@@ -277,7 +279,7 @@ python3 "$ROOT/lib/render_site.py" \
     --pages-url "$PAGES_URL"
 
 # ---------- Pages 配置 ----------
-if [ -n "$SITE_DOMAIN" ]; then
+if [ "$WRITE_CNAME" = "1" ] && [ -n "$SITE_DOMAIN" ]; then
     printf '%s\n' "$SITE_DOMAIN" > "$PUBLIC/CNAME"
 else
     rm -f "$PUBLIC/CNAME"

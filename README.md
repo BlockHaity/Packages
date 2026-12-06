@@ -159,6 +159,36 @@ curl -fsSL https://packages.blockhaity.eu.org/install.sh | sudo bash -s -- <app-
 仓库未做 GPG 签名：apt 使用 `[trusted=yes]`，dnf 的 `gpgcheck=0`，pacman 使用
 `SigLevel = Optional TrustAll`。
 
+## Debug 源
+
+主仓库手动运行 `Debug Build` 时，默认会：
+
+1. 上传 Linux `dotnet` 归档到该次 workflow 的 artifacts；
+2. 通过 `PACKAGES_DISPATCH_TOKEN` 向本仓库发送 `debug` dispatch；
+3. 本仓库下载该 run 的 Linux 产物，在 `/debug/` 下构建独立的调试源。
+
+调试源地址：
+
+```text
+apt:    deb [trusted=yes] https://packages.blockhaity.eu.org/debug/ stable main
+rpm:    https://packages.blockhaity.eu.org/debug/rpm/$basearch
+pacman: [blockhaity-debug]
+        Server = https://packages.blockhaity.eu.org/debug/pacman/$arch
+```
+
+一键安装：
+
+```bash
+curl -fsSL https://packages.blockhaity.eu.org/debug/install.sh | sudo bash -s -- ai-shikikan
+```
+
+- 调试包版本为 `<version>-debug.<run_number>`，仓库 ID 为 `blockhaity-debug`。
+- 只更新 `gh-pages` 的 `/debug/` 子目录，不修改稳定源的包和元数据。
+- 本仓库需要 Secret `MAIN_REPO_TOKEN`：能读取主仓库 Actions artifacts 的
+  Personal Access Token（经典 PAT 的 `repo` 权限即可）。
+- 调试包与稳定包同名，安装会覆盖稳定版；测试完成后请重新安装稳定版。
+- 主仓库 `Debug Build` 的 `packages` 输入关闭时，只保留 artifacts，不发布调试源。
+
 ## 本地构建
 
 ```bash
