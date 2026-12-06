@@ -92,6 +92,10 @@ jobs:
           set -euo pipefail
           test -f site/index.html
           cp site/index.html public/index.html
+          mkdir -p public/releases
+          if [ ! -f public/releases/index.html ]; then
+            cp site/releases-placeholder.html public/releases/index.html
+          fi
           : > public/.nojekyll
 
       - name: Install packaging tools
