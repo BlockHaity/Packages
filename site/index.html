@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BlockHaity Packages</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: #f6f7f9;
+  --card: #ffffff;
+  --text: #17181c;
+  --muted: #60646c;
+  --line: #e3e5e9;
+  --accent: #3b5bdb;
+  --warn: #b45309;
+  --code: #f0f1f4;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #141518;
+    --card: #1d1f24;
+    --text: #eceef2;
+    --muted: #a1a7b3;
+    --line: #2d3038;
+    --accent: #8da2fa;
+    --warn: #fbbf24;
+    --code: #262931;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 15px/1.65 system-ui, -apple-system, "Segoe UI", "Noto Sans SC", sans-serif;
+}
+main { max-width: 920px; margin: 0 auto; padding: 48px 20px 64px; }
+h1 { margin: 0 0 8px; font-size: 30px; letter-spacing: -0.01em; }
+.lead { margin: 0 0 28px; color: var(--muted); }
+.channels { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
+.channel {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 20px;
+}
+.channel h2 { margin: 0 0 4px; font-size: 19px; }
+.tag {
+  display: inline-block;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 12px;
+  padding: 1px 9px;
+  margin-left: 8px;
+  vertical-align: 2px;
+}
+.channel p { margin: 8px 0 12px; color: var(--muted); }
+.channel.debug h2 { color: var(--warn); }
+pre {
+  margin: 0 0 10px;
+  padding: 11px 13px;
+  overflow: auto;
+  background: var(--code);
+  border-radius: 8px;
+  font: 13px/1.55 ui-monospace, "SFMono-Regular", Consolas, monospace;
+}
+pre:last-child { margin-bottom: 0; }
+.warn { color: var(--warn); font-size: 13px; }
+a { color: var(--accent); }
+footer { margin-top: 36px; color: var(--muted); font-size: 12px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>BlockHaity Packages</h1>
+  <p class="lead">Release 与 Debug 是两个独立的软件源，仓库 ID 和包管理器配置都不同，按需添加其中一个或同时添加。</p>
+
+  <div class="channels">
+    <section class="channel">
+      <h2>Releases <span class="tag">stable</span></h2>
+      <p>正式发布包，仓库 ID <code>blockhaity</code>。</p>
+      <pre>curl -fsSL https://packages.blockhaity.eu.org/releases/install.sh | sudo bash -s -- ai-shikikan</pre>
+      <pre>apt:  deb [trusted=yes] https://packages.blockhaity.eu.org/releases/ stable main
+rpm:  https://packages.blockhaity.eu.org/releases/rpm/$basearch
+pacman: [blockhaity]
+        Server = https://packages.blockhaity.eu.org/releases/pacman/$arch</pre>
+      <p><a href="/releases/">打开 Releases 源首页</a> · <a href="/releases/apps.json">apps.json</a></p>
+    </section>
+
+    <section class="channel debug">
+      <h2>Debug <span class="tag">test</span></h2>
+      <p>调试构建包，仓库 ID <code>blockhaity-debug</code>，版本带 <code>-debug.&lt;run&gt;</code>。</p>
+      <pre>curl -fsSL https://packages.blockhaity.eu.org/debug/install.sh | sudo bash -s -- ai-shikikan</pre>
+      <pre>apt:  deb [trusted=yes] https://packages.blockhaity.eu.org/debug/ stable main
+rpm:  https://packages.blockhaity.eu.org/debug/rpm/$basearch
+pacman: [blockhaity-debug]
+        Server = https://packages.blockhaity.eu.org/debug/pacman/$arch</pre>
+      <p class="warn">调试包与正式包同名，安装会覆盖正式版；测试后请重新安装正式版。</p>
+      <p><a href="/debug/">打开 Debug 源首页</a> · <a href="/debug/apps.json">apps.json</a></p>
+    </section>
+  </div>
+
+  <footer>BlockHaity Packages · 仓库未做 GPG 签名，apt 使用 [trusted=yes]，dnf/pacman 关闭校验。</footer>
+</main>
+</body>
+</html>

@@ -31,6 +31,8 @@ scripts/
   build-app.sh  构建单个应用
   build-all.sh  构建 apps/ 下全部应用
   build-repo.sh 合并包 → 重建全部仓库元数据 → 生成站点
+site/
+  index.html    根页面, 只做 Release / Debug 两个源的入口
 ```
 
 应用之间不共享构建逻辑，只共享打包底座。应用怎么取产物（GitHub Release、
@@ -143,16 +145,22 @@ PAT）。未配置时主仓库发布仍会成功，只是跳过自动触发，�
 
 ## 软件源地址
 
+根页面 <https://packages.blockhaity.eu.org/> 只做入口；正式源和调试源是两套独立
+的包管理器配置，仓库 ID 分别为 `blockhaity` 和 `blockhaity-debug`。
+
+### Releases
+
 ```text
-apt:    deb [trusted=yes] https://packages.blockhaity.eu.org/ stable main
-rpm:    https://packages.blockhaity.eu.org/rpm/$basearch
-pacman: Server = https://packages.blockhaity.eu.org/pacman/$arch
+apt:    deb [trusted=yes] https://packages.blockhaity.eu.org/releases/ stable main
+rpm:    https://packages.blockhaity.eu.org/releases/rpm/$basearch
+pacman: [blockhaity]
+        Server = https://packages.blockhaity.eu.org/releases/pacman/$arch
 ```
 
 一键添加并安装（把 `<app-id>` 换成 `apps/` 下的目录名）：
 
 ```bash
-curl -fsSL https://packages.blockhaity.eu.org/install.sh | sudo bash -s -- <app-id>
+curl -fsSL https://packages.blockhaity.eu.org/releases/install.sh | sudo bash -s -- <app-id>
 ```
 
 脚本会自动识别 apt / dnf / pacman，并用 `app.conf` 里声明的默认包安装。
@@ -202,8 +210,12 @@ VERSION=1.0.0-vibe ./scripts/build-app.sh ai-shikikan
 VERSION=1.0.0-vibe RELEASE_DIR=/path/to/release \
   FORMATS="deb rpm pacman" ./scripts/build-app.sh ai-shikikan
 
-# 2) 生成仓库站点。PUBLIC 建议先放入已有 gh-pages 内容，避免丢掉其他应用
-PUBLIC=public PAGES_URL=https://packages.blockhaity.eu.org ./scripts/build-repo.sh
+# 2) 生成 Releases 源。PUBLIC 建议先放入已有 gh-pages 内容，避免丢掉其他应用
+PUBLIC=public/releases PAGES_URL=https://packages.blockhaity.eu.org/releases \
+  SITE_DOMAIN='' WRITE_CNAME=0 ./scripts/build-repo.sh
+
+# 根入口页面
+cp site/index.html public/index.html
 
 # 3) 本地预览
 python3 -m http.server 8000 --directory public
