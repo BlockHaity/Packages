@@ -48,6 +48,8 @@ concurrency:
 jobs:
   build:
     uses: ./.github/workflows/build-source.yml
+    # 可复用 workflow 不会自动继承仓库 Secret; debug 源需要 MAIN_REPO_TOKEN。
+    secrets: inherit
     with:
       app: ${{ github.event.client_payload.app || inputs.app || '' }}
       version: ${{ github.event.client_payload.version || inputs.version || '' }}

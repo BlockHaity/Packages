@@ -110,11 +110,19 @@ jobs:
             [ -n "$MAIN_REPO_TOKEN" ] || { echo "::error::缺少 MAIN_REPO_TOKEN, 无法读取主仓库产物"; exit 1; }
             DEBUG_VERSION="${INPUT_DEBUG_VERSION:-${INPUT_VERSION:-0.0.0}-debug.${GITHUB_RUN_NUMBER}}"
 
-            mkdir -p release
-            GH_TOKEN="$MAIN_REPO_TOKEN" gh run download "$INPUT_RUN_ID" \
-              --repo "$INPUT_SOURCE_REPOSITORY" \
-              --pattern 'linux-*-*-dotnet' \
-              --dir release
+            # 跨 workflow 触发时 artifacts 可能刚上传完，短暂重试。
+            for attempt in 1 2 3 4 5; do
+              rm -rf release
+              mkdir -p release
+              if GH_TOKEN="$MAIN_REPO_TOKEN" gh run download "$INPUT_RUN_ID" \
+                --repo "$INPUT_SOURCE_REPOSITORY" \
+                --pattern 'linux-*-*-dotnet' \
+                --dir release; then
+                break
+              fi
+              [ "$attempt" -lt 5 ] || { echo "::error::下载主仓库 artifacts 失败"; exit 1; }
+              sleep 10
+            done
             # gh 会把每个 artifact 解到子目录, 先把归档平铺出来, 再删掉空壳目录。
             find release -mindepth 2 -type f -name '*.tar.gz' -exec mv -t release {} +
             rm -rf release/*/
