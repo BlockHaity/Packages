@@ -1,234 +1,290 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# 把 package-modules.sh 产出的系统包组织成可直接使用的软件源:
-#   apt     dists/stable + pool/main
-#   rpm     rpm/<arch>/repodata
-#   pacman  pacman/<arch>/ai-shikikan.db.tar.gz
+# 把 dist/ 中的新包合并进已发布的软件源目录, 然后重建全部仓库元数据、
+# 首页与一键安装脚本。
+#
+# 设计要点: gh-pages 是仓库的长期存储。每次只构建一个应用时, 必须先把
+# 已有 gh-pages 内容取到 PUBLIC, 再合并新包, 否则会删掉其他应用的包。
 #
 # 环境变量:
-#   DIST      系统包目录 (默认 <repo>/dist)
-#   PUBLIC    静态源输出目录 (默认 <repo>/public)
-#   PAGES_URL GitHub Pages 地址, 用于生成 index.html 中的安装说明
-#   VERSION   当前版本 (仅用于页面展示)
+#   DIST         本次构建产物目录 (默认 <repo>/dist)
+#   PUBLIC       站点目录 (默认 <repo>/public), 可以是已有的 gh-pages 内容
+#   PAGES_URL    对外地址 (默认 https://packages.blockhaity.eu.org)
+#   SITE_DOMAIN  CNAME (默认 packages.blockhaity.eu.org)
+#   REPO_ID      apt/dnf/pacman 仓库 ID (默认 blockhaity)
+#   REPO_NAME    仓库显示名 (默认 BlockHaity Packages)
+#   REPO_ORIGIN  apt Origin (默认 BlockHaity)
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-DIST="${DIST:-$ROOT/dist}"
-PUBLIC="${PUBLIC:-$ROOT/public}"
-PAGES_URL="${PAGES_URL:-}"
-VERSION="${VERSION:-}"
+# shellcheck source=../lib/common.sh
+source "$ROOT/lib/common.sh"
 
-# 相对路径按仓库根解析; docker -v 需要绝对路径
-case "$DIST"   in /*) ;; *) DIST="$ROOT/$DIST" ;; esac
-case "$PUBLIC" in /*) ;; *) PUBLIC="$ROOT/$PUBLIC" ;; esac
+DIST="$(abspath "${DIST:-$ROOT/dist}")"
+PUBLIC="$(abspath "${PUBLIC:-$ROOT/public}")"
+PAGES_URL="${PAGES_URL:-https://packages.blockhaity.eu.org}"
+SITE_DOMAIN="${SITE_DOMAIN:-packages.blockhaity.eu.org}"
+REPO_ID="${REPO_ID:-blockhaity}"
+REPO_NAME="${REPO_NAME:-BlockHaity Packages}"
+REPO_ORIGIN="${REPO_ORIGIN:-BlockHaity}"
+REPO_DESCRIPTION="${REPO_DESCRIPTION:-BlockHaity software packages}"
 
-RED='\033[0;31m'; GREEN='\033[0;32m'; CYAN='\033[0;36m'; NC='\033[0m'
-info() { echo -e "${CYAN}[INFO]${NC} $*"; }
-ok()   { echo -e "${GREEN}[OK]${NC} $*"; }
-err()  { echo -e "${RED}[ERROR]${NC} $*" >&2; }
-die()  { err "$*"; exit 1; }
-
-[ -d "$DIST" ] || die "系统包目录不存在: $DIST"
-command -v dpkg-scanpackages >/dev/null || die "缺少 dpkg-scanpackages (apt-get install dpkg-dev)"
-command -v createrepo_c >/dev/null || die "缺少 createrepo_c (apt-get install createrepo-c)"
-
-rm -rf "$PUBLIC"
+PAGES_URL="${PAGES_URL%/}"
+SITE_DOMAIN="${SITE_DOMAIN#https://}"
+SITE_DOMAIN="${SITE_DOMAIN#http://}"
+SITE_DOMAIN="${SITE_DOMAIN%/}"
+[ -n "$PAGES_URL" ] || die "PAGES_URL 不能为空"
+validate_app_id "$REPO_ID"
+require_cmd gzip find python3
+[ -d "$PUBLIC" ] || mkdir -p "$PUBLIC"
 mkdir -p "$PUBLIC"/dists/stable/main/binary-{amd64,arm64}
+mkdir -p "$PUBLIC"/{pool/main,rpm,pacman}
 
-# ---------- apt ----------
-info "== 生成 apt 源 =="
-for deb in "$DIST"/*.deb; do
-    [ -e "$deb" ] || continue
-    name="$(dpkg-deb -f "$deb" Package)"
-    mkdir -p "$PUBLIC/pool/main/$name"
-    cp "$deb" "$PUBLIC/pool/main/$name/"
-done
+info "合并新包: ${DIST:-<空>} -> $PUBLIC"
 
-release_block() {
-    local label="$1" rel
-    shift
+# ---------- 合并 deb ----------
+deb_count=0
+if [ -d "$DIST" ]; then
+    for deb in "$DIST"/*.deb; do
+        [ -e "$deb" ] || continue
+        require_cmd dpkg-deb
+        pkg="$(dpkg-deb -f "$deb" Package)"
+        arch="$(dpkg-deb -f "$deb" Architecture)"
+        [ -n "$pkg" ] && [ -n "$arch" ] || die "无法读取 deb 元数据: $deb"
+        dest="$PUBLIC/pool/main/$pkg"
+        mkdir -p "$dest"
+        for old in "$dest"/*.deb; do
+            [ -e "$old" ] || continue
+            if [ "$(dpkg-deb -f "$old" Architecture)" = "$arch" ]; then
+                rm -f "$old"
+            fi
+        done
+        cp -f "$deb" "$dest/"
+        ok "合并 deb: ${deb##*/}"
+    done
+fi
+deb_count="$(find "$PUBLIC/pool/main" -type f -name '*.deb' 2>/dev/null | wc -l | tr -d '[:space:]')"
+deb_count="${deb_count:-0}"
+
+# ---------- 合并 rpm ----------
+if [ -d "$DIST" ]; then
+    for rpm in "$DIST"/*.rpm; do
+        [ -e "$rpm" ] || continue
+        require_cmd rpm
+        pkg="$(rpm -qp --qf '%{NAME}' "$rpm" 2>/dev/null)"
+        arch="$(rpm -qp --qf '%{ARCH}' "$rpm" 2>/dev/null)"
+        [ -n "$pkg" ] && [ -n "$arch" ] || die "无法读取 rpm 元数据: $rpm"
+        dest="$PUBLIC/rpm/$arch"
+        mkdir -p "$dest"
+        for old in "$dest"/*.rpm; do
+            [ -e "$old" ] || continue
+            if [ "$(rpm -qp --qf '%{NAME}' "$old" 2>/dev/null)" = "$pkg" ]; then
+                rm -f "$old"
+            fi
+        done
+        cp -f "$rpm" "$dest/"
+        ok "合并 rpm: ${rpm##*/}"
+    done
+fi
+rpm_count="$(find "$PUBLIC/rpm" -type f -name '*.rpm' 2>/dev/null | wc -l | tr -d '[:space:]')"
+rpm_count="${rpm_count:-0}"
+
+# ---------- 合并 pacman ----------
+pkginfo_field() {
+    tar --zstd -xOf "$1" .PKGINFO 2>/dev/null \
+        | awk -F' = ' -v key="$2" '$1 == key { print $2; exit }'
+}
+
+if [ -d "$DIST" ]; then
+    for pkg_file in "$DIST"/*.pkg.tar.zst; do
+        [ -e "$pkg_file" ] || continue
+        require_cmd tar zstd
+        pkg="$(pkginfo_field "$pkg_file" pkgname)"
+        arch="$(pkginfo_field "$pkg_file" arch)"
+        [ -n "$pkg" ] && [ -n "$arch" ] || die "无法读取 pacman 元数据: $pkg_file"
+        dest="$PUBLIC/pacman/$arch"
+        mkdir -p "$dest"
+        for old in "$dest"/*.pkg.tar.zst; do
+            [ -e "$old" ] || continue
+            if [ "$(pkginfo_field "$old" pkgname)" = "$pkg" ]; then
+                rm -f "$old"
+            fi
+        done
+        cp -f "$pkg_file" "$dest/"
+        ok "合并 pacman: ${pkg_file##*/}"
+    done
+fi
+pac_count="$(find "$PUBLIC/pacman" -type f -name '*.pkg.tar.zst' 2>/dev/null | wc -l | tr -d '[:space:]')"
+pac_count="${pac_count:-0}"
+
+# 清掉已经空掉的 deb 包目录
+find "$PUBLIC/pool/main" -mindepth 1 -maxdepth 1 -type d -empty -delete 2>/dev/null || true
+
+# ---------- apt 元数据 ----------
+hash_block() {
+    local label="$1" cmd="$2" rel
+    shift 2
     echo "$label:"
     for rel in "$@"; do
         [ -f "$PUBLIC/dists/stable/$rel" ] || continue
         printf ' %s %s %s\n' \
-            "$(md5sum "$PUBLIC/dists/stable/$rel" | cut -d' ' -f1)" \
-            "$(stat -c%s "$PUBLIC/dists/stable/$rel")" "$rel"
-    done
-}
-sha1_block() {
-    local label="$1" rel
-    shift
-    echo "$label:"
-    for rel in "$@"; do
-        [ -f "$PUBLIC/dists/stable/$rel" ] || continue
-        printf ' %s %s %s\n' \
-            "$(sha1sum "$PUBLIC/dists/stable/$rel" | cut -d' ' -f1)" \
-            "$(stat -c%s "$PUBLIC/dists/stable/$rel")" "$rel"
-    done
-}
-sha256_block() {
-    local label="$1" rel
-    shift
-    echo "$label:"
-    for rel in "$@"; do
-        [ -f "$PUBLIC/dists/stable/$rel" ] || continue
-        printf ' %s %s %s\n' \
-            "$(sha256sum "$PUBLIC/dists/stable/$rel" | cut -d' ' -f1)" \
+            "$(command "$cmd" "$PUBLIC/dists/stable/$rel" | cut -d' ' -f1)" \
             "$(stat -c%s "$PUBLIC/dists/stable/$rel")" "$rel"
     done
 }
 
-for arch in amd64 arm64; do
-    dir="$PUBLIC/dists/stable/main/binary-$arch"
-    ( cd "$PUBLIC" && dpkg-scanpackages --arch "$arch" pool/main /dev/null > "$dir/Packages" )
-    gzip -9 -c "$dir/Packages" > "$dir/Packages.gz"
-
+write_release() {
+    local out="$1" archs="$2"
+    shift 2
     {
-        echo "Origin: AI-Shikikan"
-        echo "Label: AI-Shikikan"
+        echo "Origin: $REPO_ORIGIN"
+        echo "Label: $REPO_NAME"
         echo "Suite: stable"
         echo "Codename: stable"
         echo "Date: $(date -Ru)"
-        echo "Architectures: $arch"
+        echo "Architectures: $archs"
         echo "Components: main"
-        echo "Description: AI-Shikikan package repository"
-        release_block MD5Sum "main/binary-$arch/Packages" "main/binary-$arch/Packages.gz"
-        sha1_block SHA1Sum "main/binary-$arch/Packages" "main/binary-$arch/Packages.gz"
-        sha256_block SHA256Sum "main/binary-$arch/Packages" "main/binary-$arch/Packages.gz"
-    } > "$dir/Release"
-done
+        echo "Description: $REPO_DESCRIPTION"
+        hash_block MD5Sum md5sum "$@"
+        hash_block SHA1Sum sha1sum "$@"
+        hash_block SHA256Sum sha256sum "$@"
+    } > "$out"
+}
 
-{
-    echo "Origin: AI-Shikikan"
-    echo "Label: AI-Shikikan"
-    echo "Suite: stable"
-    echo "Codename: stable"
-    echo "Date: $(date -Ru)"
-    echo "Architectures: amd64 arm64"
-    echo "Components: main"
-    echo "Description: AI-Shikikan package repository"
-    release_block MD5Sum main/binary-amd64/Packages main/binary-amd64/Packages.gz main/binary-arm64/Packages main/binary-arm64/Packages.gz
-    sha1_block SHA1Sum main/binary-amd64/Packages main/binary-amd64/Packages.gz main/binary-arm64/Packages main/binary-arm64/Packages.gz
-    sha256_block SHA256Sum main/binary-amd64/Packages main/binary-amd64/Packages.gz main/binary-arm64/Packages main/binary-arm64/Packages.gz
-} > "$PUBLIC/dists/stable/Release"
+info "== 生成 apt 源 =="
+if [ "$deb_count" -gt 0 ]; then
+    require_cmd dpkg-scanpackages
+fi
+for arch in amd64 arm64; do
+    dir="$PUBLIC/dists/stable/main/binary-$arch"
+    if [ "$deb_count" -gt 0 ]; then
+        ( cd "$PUBLIC" && dpkg-scanpackages --arch "$arch" pool/main /dev/null > "$dir/Packages" )
+    else
+        : > "$dir/Packages"
+    fi
+    gzip -9 -n -c "$dir/Packages" > "$dir/Packages.gz"
+    write_release "$dir/Release" "$arch" \
+        "main/binary-$arch/Packages" "main/binary-$arch/Packages.gz"
+done
+write_release "$PUBLIC/dists/stable/Release" "amd64 arm64" \
+    main/binary-amd64/Packages main/binary-amd64/Packages.gz \
+    main/binary-arm64/Packages main/binary-arm64/Packages.gz
 ok "apt: dists/stable"
 
-# ---------- rpm ----------
+# ---------- rpm 元数据 ----------
 info "== 生成 rpm 源 =="
-mkdir -p "$PUBLIC/rpm"/{x86_64,aarch64}
-for rpm in "$DIST"/*.rpm; do
-    [ -e "$rpm" ] || continue
-    case "$rpm" in
-        *.x86_64.rpm)   cp "$rpm" "$PUBLIC/rpm/x86_64/" ;;
-        *.aarch64.rpm)  cp "$rpm" "$PUBLIC/rpm/aarch64/" ;;
-        *) err "未知 rpm 架构: $rpm"; exit 1 ;;
-    esac
-done
-for arch in x86_64 aarch64; do
-    if compgen -G "$PUBLIC/rpm/$arch/*.rpm" >/dev/null; then
-        createrepo_c "$PUBLIC/rpm/$arch" >/dev/null
+if [ "$rpm_count" -gt 0 ]; then
+    require_cmd createrepo_c
+    for arch in x86_64 aarch64; do
+        dir="$PUBLIC/rpm/$arch"
+        mkdir -p "$dir"
+        rm -rf "$dir/repodata"
+        createrepo_c --quiet "$dir" >/dev/null
         ok "rpm:  rpm/$arch/repodata"
-    fi
-done
+    done
+else
+    rm -rf "$PUBLIC"/rpm/*/repodata 2>/dev/null || true
+    warn "没有任何 rpm 包, 跳过 rpm 元数据"
+fi
 
-# ---------- pacman ----------
+# ---------- pacman 元数据 ----------
 info "== 生成 pacman 源 =="
-mkdir -p "$PUBLIC/pacman"/{x86_64,aarch64}
-for pkg in "$DIST"/*.pkg.tar.zst; do
-    [ -e "$pkg" ] || continue
-    case "$pkg" in
-        *-x86_64.pkg.tar.zst)  cp "$pkg" "$PUBLIC/pacman/x86_64/" ;;
-        *-aarch64.pkg.tar.zst) cp "$pkg" "$PUBLIC/pacman/aarch64/" ;;
-        *) err "未知 pacman 架构: $pkg"; exit 1 ;;
+# 仓库改名或从旧仓库迁移时, 清掉不属于当前 REPO_ID 的旧数据库文件,
+# 避免 gh-pages 上残留 ai-shikikan.db 之类的历史文件。
+for f in "$PUBLIC"/pacman/*/*; do
+    { [ -f "$f" ] || [ -L "$f" ]; } || continue
+    base="$(basename "$f")"
+    case "$base" in
+        "$REPO_ID".db|"$REPO_ID".db.tar.gz|"$REPO_ID".files|"$REPO_ID".files.tar.gz) ;;
+        *.db|*.db.tar.gz|*.files|*.files.tar.gz) rm -f "$f" ;;
     esac
 done
-for arch in x86_64 aarch64; do
-    dir="$PUBLIC/pacman/$arch"
-    compgen -G "$dir/*.pkg.tar.zst" >/dev/null || continue
-    command -v docker >/dev/null || die "缺少 docker (pacman 数据库需要 repo-add)"
-    docker run --rm -v "$dir:/repo" archlinux:latest \
-        bash -c 'cd /repo && repo-add --quiet ai-shikikan.db.tar.gz *.pkg.tar.zst'
-    ok "pacman: pacman/$arch/ai-shikikan.db.tar.gz"
-done
-
-# ---------- 一键安装脚本 ----------
-[ -n "$PAGES_URL" ] || die "PAGES_URL 未设置, 无法生成一键安装脚本"
-cat > "$PUBLIC/install.sh" <<'INSTALL'
-#!/usr/bin/env bash
-set -euo pipefail
-
-# AI-Shikikan 软件源一键安装脚本 (自动识别 apt / dnf / pacman)
-# 用法: curl -fsSL __PAGES_URL__/install.sh | sudo bash
-
-PAGES_URL="__PAGES_URL__"
-PKG="ai-shikikan-gui"
-
-if [ "$(id -u)" -ne 0 ]; then
-    echo "请以 root 运行: curl -fsSL ${PAGES_URL}/install.sh | sudo bash" >&2
-    exit 1
-fi
-
-if command -v apt-get >/dev/null 2>&1; then
-    echo "== Debian / Ubuntu =="
-    echo "deb [trusted=yes] ${PAGES_URL}/ stable main" > /etc/apt/sources.list.d/ai-shikikan.list
-    apt-get update
-    apt-get install -y "$PKG"
-elif command -v dnf >/dev/null 2>&1; then
-    echo "== Fedora / RHEL =="
-    cat > /etc/yum.repos.d/ai-shikikan.repo <<REPOEOF
-[ai-shikikan]
-name=AI-Shikikan
-baseurl=${PAGES_URL}/rpm/\$basearch
-enabled=1
-gpgcheck=0
-REPOEOF
-    dnf install -y "$PKG"
-elif command -v pacman >/dev/null 2>&1; then
-    echo "== Arch Linux / Manjaro =="
-    arch="$(uname -m)"
-    if ! grep -q '^\[ai-shikikan\]' /etc/pacman.conf; then
-        printf '\n[ai-shikikan]\nServer = %s/pacman/%s\n' "$PAGES_URL" "$arch" >> /etc/pacman.conf
+if [ "$pac_count" -gt 0 ]; then
+    if command -v repo-add >/dev/null 2>&1; then
+        repo_add_mode=native
+    elif command -v docker >/dev/null 2>&1; then
+        repo_add_mode=docker
+    else
+        die "缺少 repo-add 或 docker, 无法生成 pacman 数据库"
     fi
-    pacman -Sy --noconfirm "$PKG"
+    for arch in x86_64 aarch64; do
+        dir="$PUBLIC/pacman/$arch"
+        mkdir -p "$dir"
+        compgen -G "$dir/*.pkg.tar.zst" >/dev/null || continue
+        rm -f "$dir/$REPO_ID.db" "$dir/$REPO_ID.db.tar.gz" \
+              "$dir/$REPO_ID.files" "$dir/$REPO_ID.files.tar.gz"
+        if [ "$repo_add_mode" = native ]; then
+            ( cd "$dir" && repo-add --quiet "$REPO_ID.db.tar.gz" ./*.pkg.tar.zst )
+        else
+            docker run --rm -v "$dir:/repo" -w /repo archlinux:latest \
+                bash -c "repo-add --quiet '$REPO_ID.db.tar.gz' ./*.pkg.tar.zst"
+        fi
+        ok "pacman: pacman/$arch/$REPO_ID.db.tar.gz"
+    done
 else
-    echo "未识别的包管理器, 请手动添加仓库 (见 ${PAGES_URL}/)" >&2
-    exit 1
+    rm -f "$PUBLIC/pacman"/*/"$REPO_ID.db" "$PUBLIC/pacman"/*/"$REPO_ID.db.tar.gz" \
+          "$PUBLIC/pacman"/*/"$REPO_ID.files" "$PUBLIC/pacman"/*/"$REPO_ID.files.tar.gz" \
+          2>/dev/null || true
+    warn "没有任何 pacman 包, 跳过 pacman 数据库"
 fi
 
-echo "安装完成: $PKG"
-INSTALL
-sed -i "s|__PAGES_URL__|${PAGES_URL}|g" "$PUBLIC/install.sh"
-chmod +x "$PUBLIC/install.sh"
-ok "install.sh"
+# ---------- 应用清单 ----------
+info "== 生成 apps.json 与首页 =="
+APP_TSV="$(mktemp)"
+cleanup() { rm -f "$APP_TSV"; }
+trap cleanup EXIT
 
-# ---------- 首页 ----------
-cat > "$PUBLIC/index.html" <<EOF
-<!doctype html>
-<html lang="zh-CN">
-<meta charset="utf-8">
-<title>AI-Shikikan 软件源</title>
-<style>body{font:15px/1.6 system-ui,sans-serif;max-width:760px;margin:40px auto;padding:0 16px}code,pre{background:#f2f2f2;border-radius:6px}pre{padding:12px;overflow:auto}</style>
-<h1>AI-Shikikan 软件源</h1>
-<p>当前版本: <code>${VERSION}</code></p>
-<h2>一键添加并安装</h2>
-<pre>curl -fsSL ${PAGES_URL}/install.sh | sudo bash</pre>
-<p>自动识别 apt / dnf / pacman, 添加软件源后安装 <code>ai-shikikan-gui</code>。</p>
-<h2>Debian / Ubuntu</h2>
-<pre>echo "deb [trusted=yes] ${PAGES_URL}/ stable main" | sudo tee /etc/apt/sources.list.d/ai-shikikan.list
-sudo apt update
-sudo apt install ai-shikikan-gui</pre>
-<h2>Fedora / RHEL</h2>
-<pre>[ai-shikikan]
-name=AI-Shikikan
-baseurl=${PAGES_URL}/rpm/\$basearch
-enabled=1
-gpgcheck=0</pre>
-<h2>Arch Linux / Manjaro</h2>
-<pre>[ai-shikikan]
-Server = ${PAGES_URL}/pacman/\$arch</pre>
-<p>模块依赖: <code>ai-shikikan-gui</code> → <code>ai-shikikan-core</code> → <code>ai-shikikan-worker</code></p>
-</html>
-EOF
-ok "index.html"
+collect_apps_tsv() {
+    local app_dir conf id
+    for app_dir in "$ROOT"/apps/*/; do
+        [ -d "$app_dir" ] || continue
+        conf="${app_dir}app.conf"
+        [ -f "$conf" ] || continue
+        id="$(basename "$app_dir")"
+        validate_app_id "$id"
+        (
+            APP_ID='' APP_NAME='' APP_SUMMARY='' APP_DESCRIPTION=''
+            APP_HOMEPAGE='' APP_DEB_PACKAGE='' APP_RPM_PACKAGE=''
+            APP_PACMAN_PACKAGE=''
+            # shellcheck disable=SC1090
+            source "$conf"
+            [ "$APP_ID" = "$id" ] || die "apps/$id/app.conf 的 APP_ID 必须是 '$id'"
+            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+                "$id" \
+                "$(one_line "$APP_NAME")" \
+                "$(one_line "$APP_SUMMARY")" \
+                "$(one_line "$APP_DESCRIPTION")" \
+                "$(one_line "$APP_HOMEPAGE")" \
+                "$(one_line "$APP_DEB_PACKAGE")" \
+                "$(one_line "$APP_RPM_PACKAGE")" \
+                "$(one_line "$APP_PACMAN_PACKAGE")"
+        )
+    done
+}
+collect_apps_tsv > "$APP_TSV"
 
-info "软件源输出: $PUBLIC"
+python3 "$ROOT/lib/apps_json.py" \
+    --tsv "$APP_TSV" \
+    --dist "$DIST" \
+    --out "$PUBLIC/apps.json" \
+    --repo-id "$REPO_ID" \
+    --repo-name "$REPO_NAME" \
+    --pages-url "$PAGES_URL"
+
+python3 "$ROOT/lib/render_site.py" \
+    --apps-json "$PUBLIC/apps.json" \
+    --out-dir "$PUBLIC" \
+    --pages-url "$PAGES_URL"
+
+# ---------- Pages 配置 ----------
+if [ -n "$SITE_DOMAIN" ]; then
+    printf '%s\n' "$SITE_DOMAIN" > "$PUBLIC/CNAME"
+else
+    rm -f "$PUBLIC/CNAME"
+fi
+: > "$PUBLIC/.nojekyll"
+
+echo
+ok "软件源已生成: $PUBLIC"
+info "页面: $PAGES_URL"
+info "统计: deb=$deb_count, rpm=$rpm_count, pacman=$pac_count"

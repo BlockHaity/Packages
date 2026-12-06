@@ -1,31 +1,39 @@
 name: Build Software Source
 
 # 可复用的软件源构建工作流 (workflow_call)。
-# 由 source.yml 在 repository_dispatch / workflow_dispatch 时调用;
-# 也可被本仓库其他工作流通过 uses: ./.github/workflows/build-source.yml 复用。
 #
-# 消费主仓库公开 Release 的 index.json 与 Linux dotnet 归档,
-# 按模块拆出 deb / rpm / pacman 包, 生成仓库元数据并发布到 gh-pages。
+# 由 source.yml 在 repository_dispatch / workflow_dispatch 时调用; 本仓库其他
+# 工作流也可以 uses: ./.github/workflows/build-source.yml 复用。
+#
+# 每次只构建一个应用, 但会先恢复 gh-pages 上已发布的包, 合并后重建全部
+# apt / rpm / pacman 元数据, 因此不会影响其他应用。输入 app 留空时构建全部。
 
 on:
   workflow_call:
     inputs:
+      app:
+        description: '应用 ID (apps/ 下的目录名), 留空构建全部'
+        required: false
+        type: string
+        default: ''
       version:
-        description: '要重建的版本号 (留空则取主仓库最新 Release)'
+        description: '版本号 (留空则由各应用解析最新 Release)'
         required: false
         type: string
         default: ''
     outputs:
-      version:
-        description: '实际构建的版本号'
-        value: ${{ jobs.build.outputs.version }}
+      apps:
+        description: '本次构建的应用 ID (all 表示全部)'
+        value: ${{ jobs.build.outputs.apps }}
 
 permissions:
   contents: write
 
 env:
-  # 主仓库地址写死, 如需更换直接改这一行
-  MAIN_REPO: BlockHaity/AI-Shikikan
+  PAGES_URL: ${{ vars.PAGES_URL || 'https://packages.blockhaity.eu.org' }}
+  SITE_DOMAIN: ${{ vars.SITE_DOMAIN || 'packages.blockhaity.eu.org' }}
+  REPO_ID: ${{ vars.REPO_ID || 'blockhaity' }}
+  REPO_NAME: ${{ vars.REPO_NAME || 'BlockHaity Packages' }}
 
 jobs:
   build:
@@ -34,88 +42,55 @@ jobs:
     permissions:
       contents: write
     outputs:
-      version: ${{ steps.resolve.outputs.version }}
+      apps: ${{ steps.build.outputs.apps }}
     steps:
       - name: Checkout
         uses: actions/checkout@v5
 
-      # 主仓库是公开仓库, 版本与资产均可免鉴权读取, 无需跨仓库令牌。
-      - name: Resolve version
-        id: resolve
-        env:
-          INPUT_VERSION: ${{ inputs.version }}
+      # gh-pages 是长期存储。只重建一个应用时, 先取回已发布内容再合并,
+      # 否则 peaceiris 的整目录发布会删掉其他应用的包。
+      - name: Restore published packages
         run: |
           set -euo pipefail
-          VERSION="${INPUT_VERSION:-}"
-          if [ -z "$VERSION" ]; then
-            TAG="$(curl -fsSL --retry 3 \
-              "https://api.github.com/repos/${MAIN_REPO}/releases/latest" \
-              | python3 -c 'import json,sys; print(json.load(sys.stdin)["tag_name"])')"
-            VERSION="${TAG#v}"
+          mkdir -p public
+          if git ls-remote --exit-code --heads origin gh-pages >/dev/null 2>&1; then
+            git fetch --depth=1 origin gh-pages
+            git archive FETCH_HEAD | tar -x -C public
+            echo "已恢复 gh-pages 上已发布的包"
+          else
+            echo "gh-pages 尚不存在, 从空仓库开始"
           fi
-          [ -n "$VERSION" ] || { echo "::error::无法确定版本号"; exit 1; }
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "main_repo=$MAIN_REPO" >> "$GITHUB_OUTPUT"
-          echo "主仓库: $MAIN_REPO, 版本: $VERSION"
 
       - name: Install packaging tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y dpkg-dev rpm createrepo-c imagemagick zstd
+          sudo apt-get install -y dpkg-dev rpm createrepo-c imagemagick zstd file
 
-      - name: Download release assets
+      - name: Build packages
+        id: build
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_APP: ${{ inputs.app }}
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          mkdir -p downloads
-          curl -fsSL --retry 3 \
-            "https://api.github.com/repos/${MAIN_REPO}/releases/tags/v${{ steps.resolve.outputs.version }}" \
-            -o release.json
-          python3 - <<'PY' > assets.txt
-          import json
-          release = json.load(open("release.json", encoding="utf-8"))
-          for asset in release["assets"]:
-              name = asset["name"]
-              if name == "index.json" or (
-                  name.startswith("AIShikikan-")
-                  and name.endswith("-dotnet.tar.gz")
-                  and "-linux-" in name
-              ):
-                  print(asset["browser_download_url"], name)
-          PY
-          [ -s assets.txt ] || { echo "::error::Release 中没有索引或 Linux dotnet 归档"; exit 1; }
-          while read -r url name; do
-            curl -fsSL --retry 3 -o "downloads/$name" "$url"
-          done < assets.txt
-          ls -lh downloads
-
-      - name: Build module packages
-        run: |
-          set -euo pipefail
-          VERSION="${{ steps.resolve.outputs.version }}"
-          for rid in linux-x64 linux-arm64; do
-            archive="$(ls downloads/AIShikikan-*-${rid}-dotnet.tar.gz)"
-            mkdir -p "app/$rid"
-            tar xzf "$archive" -C "app/$rid"
-            echo "== $rid: $(basename "$archive") =="
-            VERSION="$VERSION" \
-            INDEX="downloads/index.json" \
-            APP_DIR="app/$rid" \
-            RID="$rid" \
-            OUT_DIR="dist" \
-            ./scripts/package-modules.sh
-          done
+          if [ -z "$INPUT_APP" ]; then
+            ./scripts/build-all.sh "$INPUT_VERSION"
+            echo "apps=all" >> "$GITHUB_OUTPUT"
+          else
+            ./scripts/build-app.sh "$INPUT_APP" "$INPUT_VERSION"
+            echo "apps=$INPUT_APP" >> "$GITHUB_OUTPUT"
+          fi
           ls -lh dist
 
-      - name: Build repository metadata
+      - name: Assemble repository
+        env:
+          DIST: dist
+          PUBLIC: public
+          REPO_ORIGIN: BlockHaity
+          REPO_DESCRIPTION: BlockHaity software packages
         run: |
           set -euo pipefail
-          # GitHub Pages 地址中的 owner 与仓库名均为小写
-          OWNER="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
-          REPO="$(echo "${GITHUB_REPOSITORY#*/}" | tr '[:upper:]' '[:lower:]')"
-          PAGES_URL="https://${OWNER}.github.io/${REPO}"
-          echo "PAGES_URL=$PAGES_URL" >> "$GITHUB_ENV"
-          VERSION="${{ steps.resolve.outputs.version }}" \
-          DIST="dist" PUBLIC="public" PAGES_URL="$PAGES_URL" \
           ./scripts/build-repo.sh
 
       - name: Deploy to gh-pages
@@ -124,41 +99,32 @@ jobs:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           publish_dir: ./public
           publish_branch: gh-pages
+          cname: ${{ env.SITE_DOMAIN }}
           user_name: github-actions[bot]
           user_email: github-actions[bot]@users.noreply.github.com
-          commit_message: "chore(repo): publish v${{ steps.resolve.outputs.version }}"
+          commit_message: "chore(repo): publish ${{ steps.build.outputs.apps }}"
 
       - name: Upload packages artifact
         uses: actions/upload-artifact@v6
         with:
-          name: packages-${{ steps.resolve.outputs.version }}
+          name: packages-${{ steps.build.outputs.apps }}
           path: dist/*
           if-no-files-found: error
 
       - name: Write summary
         run: |
           {
-            echo "## Software source"
+            echo "## BlockHaity Packages"
             echo ""
-            echo "- Version: \`${{ steps.resolve.outputs.version }}\`"
-            echo "- Main repository: \`${{ steps.resolve.outputs.main_repo }}\`"
-            echo "- Deployed branch: \`gh-pages\`"
+            echo "- 应用: \`${{ steps.build.outputs.apps }}\`"
+            echo "- 页面: $PAGES_URL"
+            echo "- 部署分支: \`gh-pages\`"
             echo ""
-            echo "### 一键添加"
-            echo ""
-            echo '```'
-            echo "curl -fsSL ${PAGES_URL}/install.sh | sudo bash"
-            echo '```'
-            echo ""
-            echo "### apt"
+            echo "### 一键安装"
             echo ""
             echo '```'
-            echo "deb [trusted=yes] ${PAGES_URL}/ stable main"
+            echo "curl -fsSL $PAGES_URL/install.sh | sudo bash -s -- <app-id>"
             echo '```'
             echo ""
-            echo "### pacman"
-            echo ""
-            echo '```'
-            echo "Server = ${PAGES_URL}/pacman/\$arch"
-            echo '```'
+            echo "应用列表见 \`$PAGES_URL/apps.json\`。"
           } >> "$GITHUB_STEP_SUMMARY"

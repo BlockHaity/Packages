@@ -3,3 +3,7 @@
 /downloads/
 /dist/
 /public/
+/.work/
+/.tmp-*/
+__pycache__/
+*.pyc

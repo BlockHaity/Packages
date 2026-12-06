@@ -8,16 +8,26 @@ on:
     types: [release]
   workflow_dispatch:
     inputs:
+      app:
+        description: '应用 ID (apps/ 下的目录名), 留空构建全部'
+        required: false
+        default: ''
       version:
-        description: '要重建的版本号 (留空则取主仓库最新 Release)'
+        description: '版本号 (留空则由各应用解析最新 Release)'
         required: false
         default: ''
 
 permissions:
   contents: write
 
+# 同一时间只允许一个构建改写 gh-pages, 避免两个应用同时发布时互相覆盖。
+concurrency:
+  group: software-source
+  cancel-in-progress: false
+
 jobs:
   build:
     uses: ./.github/workflows/build-source.yml
     with:
+      app: ${{ github.event.client_payload.app || inputs.app || '' }}
       version: ${{ github.event.client_payload.version || inputs.version || '' }}
