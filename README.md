@@ -99,7 +99,7 @@ SOURCE_REPOSITORY: ${{ vars.SOURCE_REPOSITORY || 'BlockHaity/Packages' }}
 ```
 
 跨仓库 `repository_dispatch` 是写操作，`GITHUB_TOKEN` 只作用于当前仓库，必须在
-主仓库配置 Secret `SOURCE_REPO_TOKEN`（有本仓库 `contents: write` 权限的
+主仓库配置 Secret `PACKAGES_DISPATCH_TOKEN`（有本仓库 `contents: write` 权限的
 PAT）。未配置时主仓库发布仍会成功，只是跳过自动触发，可到本仓库 Actions 手动
 运行并填 `app` / `version` 重建。
 
@@ -123,7 +123,7 @@ PAT）。未配置时主仓库发布仍会成功，只是跳过自动触发，�
    `packages` → `blockhaity.github.io` 的 CNAME；建议先关闭代理（灰云），
    等 Pages 证书签发后再按需调整。
 4. 主仓库 Settings → Secrets and variables → Actions 新建 Secret
-   `SOURCE_REPO_TOKEN`。
+   `PACKAGES_DISPATCH_TOKEN`。
 5. 在本仓库 Actions 里运行 `Software Source`，`app` 填 `ai-shikikan`，
    `version` 填主仓库已有的 Release 版本。
 
