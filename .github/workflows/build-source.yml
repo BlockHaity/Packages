@@ -219,6 +219,25 @@ jobs:
           user_email: github-actions[bot]@users.noreply.github.com
           commit_message: "chore(repo): publish ${{ steps.build.outputs.artifact }}"
 
+      # 记录/迁移过程中 Pages 可能被关闭; 保证部署后站点仍启用。
+      - name: Ensure GitHub Pages
+        env:
+          GH_TOKEN: ${{ secrets.MAIN_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "::warning::未配置 MAIN_REPO_TOKEN, 跳过 Pages 状态检查"
+            exit 0
+          fi
+          if gh api "repos/${{ github.repository }}/pages" >/dev/null 2>&1; then
+            echo "GitHub Pages 已启用"
+          else
+            echo "GitHub Pages 未启用, 尝试启用 gh-pages"
+            gh api -X POST "repos/${{ github.repository }}/pages" \
+              -f 'source[branch]=gh-pages' -f 'source[path]=/' >/dev/null \
+              || echo "::warning::启用 GitHub Pages 失败, 请手动检查仓库 Settings → Pages"
+          fi
+
       - name: Upload packages artifact
         uses: actions/upload-artifact@v6
         with:
